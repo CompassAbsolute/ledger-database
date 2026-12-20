@@ -1,0 +1,10 @@
+{
+  "name": "ledger-database",
+  "version": "0.1.0",
+  "description": "Crash-safe, tamper-evident double-entry ledger database for banks and hotels. Zero dependencies.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "ledger": "src/cli.js" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT"
+}
