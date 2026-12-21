@@ -53,7 +53,7 @@ No git? On the GitHub page click **Code → Download ZIP**, unzip it, and open a
 **3. Check it works.**
 
 ```sh
-npm test          # 11 tests, all should pass
+npm test          # all tests should pass
 ```
 
 There is no `npm install` step: the project has no dependencies.
