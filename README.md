@@ -93,21 +93,14 @@ The fingerprints catch anyone who edits the file by hand. Someone who knows how 
 2. Later, run `verify <that head>`. If it fails, records were rewritten or removed after you saved it.
 
 ```mermaid
-sequenceDiagram
-  participant Ops as You (daily)
-  participant L as Ledger
-  participant Safe as Somewhere else<br/>(email, printout)
-  Ops->>L: verify
-  L-->>Ops: ok, chain head 3f3c...
-  Ops->>Safe: store 3f3c...
-  Note over L: weeks pass, more transactions
-  Ops->>Safe: read 3f3c...
-  Ops->>L: verify 3f3c...
-  alt 3f3c... is still in the chain
-    L-->>Ops: ok: nothing before it changed
-  else records were rewritten or deleted
-    L-->>Ops: error: saved head is not in this ledger
-  end
+flowchart TD
+  V[run verify] --> H[prints chain head, e.g. 3f3c...]
+  H --> S[store it somewhere else:<br/>email, printout, another database]
+  S --> W[weeks pass, more transactions]
+  W --> C[run verify 3f3c...]
+  C --> Q{is 3f3c... still in the chain?}
+  Q -- yes --> OK[ok: nothing before it changed]
+  Q -- no --> BAD[error: records were rewritten or deleted]
 ```
 
 ## Use it from code
