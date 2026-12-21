@@ -1,0 +1,4 @@
+#!/bin/sh
+# Commits are authored by DiNeoVinci (repo git config); credit the company account too.
+git interpret-trailers --in-place --if-exists addIfDifferent \
+  --trailer "Co-authored-by: CompassAbsolute <336752030+CompassAbsolute@users.noreply.github.com>" "$1"
