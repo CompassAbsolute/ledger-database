@@ -92,6 +92,24 @@ The fingerprints catch anyone who edits the file by hand. Someone who knows how 
 1. Each day, run `verify` and keep the printed chain head somewhere the ledger's server cannot change: an email, another database, a printout.
 2. Later, run `verify <that head>`. If it fails, records were rewritten or removed after you saved it.
 
+```mermaid
+sequenceDiagram
+  participant Ops as You (daily)
+  participant L as Ledger
+  participant Safe as Somewhere else<br/>(email, printout)
+  Ops->>L: verify
+  L-->>Ops: ok, chain head 3f3c...
+  Ops->>Safe: store 3f3c...
+  Note over L: weeks pass, more transactions
+  Ops->>Safe: read 3f3c...
+  Ops->>L: verify 3f3c...
+  alt 3f3c... is still in the chain
+    L-->>Ops: ok: nothing before it changed
+  else records were rewritten or deleted
+    L-->>Ops: error: saved head is not in this ledger
+  end
+```
+
 ## Use it from code
 
 ```js
@@ -114,6 +132,39 @@ book.close();
 
 ## How it works
 
+### Double entry: money only moves
+
+Every transaction takes money out of some accounts and puts the same amount into others. The hotel walkthrough above, as money flow:
+
+```mermaid
+flowchart LR
+  R[revenue:rooms<br/>-12000] -- stay-1: 1 night --> G[guest:204<br/>+12000 then 0]
+  G -- pay-1: paid at checkout --> C[cash<br/>+12000]
+```
+
+Add up every balance in the ledger and you always get 0. If a transaction's entries don't add up to 0, it is refused.
+
+### The file: a chain of fingerprints
+
+```mermaid
+flowchart LR
+  G0[start<br/>000...000] --> H1
+  subgraph r1 [line 1]
+    H1[hash1 = sha256 of start + tx1]
+  end
+  subgraph r2 [line 2]
+    H2[hash2 = sha256 of hash1 + tx2]
+  end
+  subgraph r3 [line 3]
+    H3[hash3 = sha256 of hash2 + tx3]
+  end
+  H1 --> H2 --> H3 --> Head[chain head<br/>printed by verify]
+```
+
+Change one number in line 1 and hash1 no longer matches, so neither do hash2 or hash3. That is why an edit anywhere is caught on open.
+
+### Posting a transaction
+
 ```mermaid
 flowchart LR
   A[post transaction] --> B{valid and balanced?}
@@ -130,6 +181,8 @@ flowchart LR
   G --> H[return true]
 ```
 
+### Opening the ledger
+
 ```mermaid
 flowchart TD
   O[open file] --> L[take lock file]
@@ -140,6 +193,20 @@ flowchart TD
   Q -- no, complete line --> E[refuse to open: corrupt or altered]
   R -- end of file --> Ready[ready]
   T --> Ready
+```
+
+### One writer at a time
+
+```mermaid
+flowchart TD
+  S[open] --> W{create book.log.lock<br/>exclusively}
+  W -- created --> OK[this process owns the ledger]
+  W -- already exists --> P{is the process in the lock still running?}
+  P -- yes --> NO[refuse: ledger is open in process N]
+  P -- no, it crashed --> D[delete stale lock] --> W2{create exclusively again}
+  W2 -- created --> OK
+  W2 -- another process won --> NO2[refuse: being opened elsewhere]
+  OK --> C[close removes the lock]
 ```
 
 The file is plain text, one transaction per line: `<hash> <json>`. You can read it with any text editor; you just cannot change it unnoticed.
