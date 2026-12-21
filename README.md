@@ -4,7 +4,7 @@ A small database that records money moving between accounts, built for banks and
 
 - **Every transaction balances.** Money only moves; it is never created or lost. Entries must add up to zero, or nothing is written.
 - **Survives a crash.** Each transaction is on disk before it is confirmed. A write cut off by a power cut is dropped cleanly on the next start.
-- **Shows tampering.** Every record carries a fingerprint (a SHA-256 hash) of itself and of every record before it. Change one old number and the ledger refuses to open, naming the record.
+- **Shows tampering.** Every record carries a fingerprint (a SHA-256 hash) of itself and of every record before it. Edit a number in the file and the ledger refuses to open, naming the record. Save the latest fingerprint somewhere else and you can also prove nobody rewrote or deleted records since (see [Proving nothing changed](#proving-nothing-changed)).
 - **Safe to retry.** Sending the same transaction twice (say, after a network timeout) applies it once.
 - **No rounding errors.** Amounts are whole cents, never decimals.
 
@@ -31,26 +31,66 @@ Anything that moves a countable thing between parties fits: money, points, stock
 9. **Event ticketing:** seats move from available to held to sold, and are never sold twice.
 10. **Coworking and rentals:** prepaid hours bought, then used up by each session.
 
-## Setup
+## Run it on your computer
+
+Works the same on Windows, macOS and Linux. Nothing to install apart from Node.
+
+**1. Install Node 20 or newer.** Download the LTS version from [nodejs.org](https://nodejs.org). Check it worked:
 
 ```sh
-git clone <this repo>
+node --version    # should print v20 or higher
+```
+
+**2. Download the code.** With git:
+
+```sh
+git clone https://github.com/CompassAbsolute/ledger-database.git
 cd ledger-database
-npm test          # 6 tests
-npm link          # optional: puts the `ledger` command on your PATH
 ```
 
-## Use it from the command line
+No git? On the GitHub page click **Code → Download ZIP**, unzip it, and open a terminal in that folder.
+
+**3. Check it works.**
 
 ```sh
-ledger book.log post r1 cash:-12000 guest:204:12000 --memo "Room 204, 1 night"
-ledger book.log balance guest:204     # 12000
-ledger book.log history guest:204
-ledger book.log accounts
-ledger book.log verify                # checks every fingerprint
+npm test          # 11 tests, all should pass
 ```
 
-Without `npm link`, use `node src/cli.js` in place of `ledger`.
+There is no `npm install` step: the project has no dependencies.
+
+**4. Try it.** This walks through a hotel stay. Every amount is in cents, so `12000` is 120.00.
+
+```sh
+node src/cli.js book.log post stay-1 guest:204:12000 revenue:rooms:-12000 --memo "Room 204, 1 night"
+node src/cli.js book.log post pay-1 cash:12000 guest:204:-12000 --memo "Paid at checkout"
+node src/cli.js book.log post pay-1 cash:12000 guest:204:-12000 --memo "Paid at checkout"   # retry: skipped
+node src/cli.js book.log accounts     # every balance
+node src/cli.js book.log history guest:204
+node src/cli.js book.log verify       # checks every fingerprint, prints the latest one
+```
+
+Your ledger is the file `book.log`. Open it in any text editor to see the records. Delete it to start over (also delete `book.log.lock` if a run was killed).
+
+**Optional:** run `npm link` once to use `ledger` in place of `node src/cli.js`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `post <id> <account>:<cents> ... [--memo "text"]` | Records a transaction. Amounts must add up to 0. |
+| `balance <account>` | Prints one account's balance. |
+| `history <account>` | Lists every transaction that touched the account. |
+| `accounts` | Lists every account and balance. |
+| `verify [saved-head]` | Checks every fingerprint. With a saved head, also checks no records were rewritten or removed since. |
+
+Account names use lowercase letters, digits and `: _ -`, for example `guest:204` or `customer:alice`. An amount can be at most 10,000,000,000,000 cents (100 billion).
+
+## Proving nothing changed
+
+The fingerprints catch anyone who edits the file by hand. Someone who knows how the fingerprints are made could still rewrite the end of the file and recompute them, or simply delete the newest records. To catch that too:
+
+1. Each day, run `verify` and keep the printed chain head somewhere the ledger's server cannot change: an email, another database, a printout.
+2. Later, run `verify <that head>`. If it fails, records were rewritten or removed after you saved it.
 
 ## Use it from code
 
@@ -84,6 +124,8 @@ flowchart LR
   C -- new --> D[hash = sha256 of previous hash + record]
   D --> E[append line to file]
   E --> F[fsync: on disk]
+  E -. write fails .-> U[cut file back, throw]
+  F -. fsync fails .-> U
   F --> G[update balances in memory]
   G --> H[return true]
 ```
@@ -94,8 +136,8 @@ flowchart TD
   L --> R[read next line]
   R --> Q{hash matches the chain?}
   Q -- yes --> P[replay into balances] --> R
-  Q -- no, last line --> T[torn write from a crash: cut it off]
-  Q -- no, earlier line --> E[refuse to open: corrupt or altered]
+  Q -- no, unfinished last line --> T[torn write from a crash: cut it off]
+  Q -- no, complete line --> E[refuse to open: corrupt or altered]
   R -- end of file --> Ready[ready]
   T --> Ready
 ```
@@ -105,8 +147,8 @@ The file is plain text, one transaction per line: `<hash> <json>`. You can read 
 ## Limits
 
 - One process opens a ledger at a time (a lock file enforces this). Run it behind your own server for many users.
-- Balances are rebuilt in memory on start, so start-up time grows with the number of transactions. Fine for millions of rows; past that, add snapshots.
-- The hash chain proves records were not changed. It does not stop someone with file access from deleting the whole file, so keep backups.
+- Balances are rebuilt in memory on start, and the whole file is read at once. That works up to about 2 million transactions; past that, add snapshots.
+- The fingerprints prove records were not changed. They do not stop someone with file access from deleting the whole file, so keep backups.
 
 ## License
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Ledger, LedgerError } from '../src/ledger.js';
+import { Ledger, LedgerError, MAX_AMOUNT } from '../src/ledger.js';
 
 const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-')), 'book.log');
 const pay = (id, amount = 500) => ({ id, entries: [{ account: 'cash', amount: -amount }, { account: 'guest:42', amount }] });
@@ -66,6 +66,59 @@ test('editing an old record is detected', () => {
   l.close();
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('-500', '-50'));
   assert.throws(() => Ledger.open(file), /record 1 is corrupt or was altered/);
+});
+
+test('editing the newest record is reported, not silently dropped', () => {
+  const file = tmp();
+  const l = Ledger.open(file);
+  l.post(pay('t1'));
+  l.post(pay('t2'));
+  l.close();
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  lines[1] = lines[1].replace('-500', '-50');
+  fs.writeFileSync(file, lines.join('\n'));
+  assert.throws(() => Ledger.open(file), /record 2 is corrupt or was altered/);
+});
+
+test('a failed disk write leaves no trace and can be retried once', (t) => {
+  const file = tmp();
+  const l = Ledger.open(file);
+  l.post(pay('t1'));
+  const before = fs.statSync(file).size;
+  const fsync = t.mock.method(fs, 'fsyncSync', () => { throw new Error('disk full'); });
+  assert.throws(() => l.post(pay('t2')), /disk full/);
+  fsync.mock.restore();
+  assert.equal(fs.statSync(file).size, before);
+  assert.equal(l.post(pay('t2')), true);
+  l.close();
+  assert.equal(Ledger.open(file).balance('guest:42'), 1000);
+});
+
+test('amounts above the cap are refused', () => {
+  const l = Ledger.open(tmp());
+  assert.throws(() => l.post(pay('big', MAX_AMOUNT + 1)), /at most/);
+  assert.equal(l.post(pay('max', MAX_AMOUNT)), true);
+  l.close();
+});
+
+test('a saved chain head exposes records removed later', () => {
+  const file = tmp();
+  let l = Ledger.open(file);
+  l.post(pay('t1'));
+  l.post(pay('t2'));
+  const saved = l.head;
+  l.close();
+  const [first] = fs.readFileSync(file, 'utf8').split('\n');
+  fs.writeFileSync(file, `${first}\n`); // someone deletes the newest record
+  l = Ledger.open(file);
+  assert.equal(l.contains(saved), false);
+  l.close();
+});
+
+test('a lock left by a crashed process is taken over', () => {
+  const file = tmp();
+  fs.writeFileSync(`${file}.lock`, '999999999');
+  Ledger.open(file).close();
 });
 
 test('only one process can open a ledger at a time', () => {

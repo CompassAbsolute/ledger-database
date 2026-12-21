@@ -6,10 +6,10 @@ const USAGE = `Usage:
   ledger <file> balance <account>
   ledger <file> history <account>
   ledger <file> accounts
-  ledger <file> verify`;
+  ledger <file> verify [saved-head]`;
 
 const [file, cmd, ...args] = process.argv.slice(2);
-if (!file || !cmd) { console.error(USAGE); process.exit(2); }
+if (!file || !cmd || (['balance', 'history'].includes(cmd) && !args[0])) { console.error(USAGE); process.exit(2); }
 
 let ledger;
 try {
@@ -30,6 +30,9 @@ try {
   } else if (cmd === 'accounts') {
     for (const [a, b] of Object.entries(ledger.accounts())) console.log(`${a}\t${b}`);
   } else if (cmd === 'verify') {
+    if (args[0] && !ledger.contains(args[0])) {
+      throw new LedgerError(`saved head ${args[0]} is not in this ledger: records were rewritten or removed`);
+    }
     console.log(`ok: ${ledger.size} transactions, chain head ${ledger.head}`);
   } else {
     console.error(USAGE); process.exitCode = 2;

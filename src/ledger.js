@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 const GENESIS = '0'.repeat(64);
 const ACCOUNT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+// 100 billion in currency. Keeps every sum and balance far inside exact integer range.
+export const MAX_AMOUNT = 1e13;
 
 export class LedgerError extends Error {}
 
@@ -20,7 +22,9 @@ function validate(tx) {
   for (const e of tx.entries) {
     if (!ACCOUNT.test(e?.account ?? '')) throw new LedgerError(`bad account name: ${e?.account}`);
     // Amounts are whole minor units (cents) so no floating-point rounding ever happens.
-    if (!Number.isSafeInteger(e.amount) || e.amount === 0) throw new LedgerError(`amount must be a non-zero whole number of cents: ${e.amount}`);
+    if (!Number.isSafeInteger(e.amount) || e.amount === 0 || Math.abs(e.amount) > MAX_AMOUNT) {
+      throw new LedgerError(`amount must be a non-zero whole number of cents, at most ${MAX_AMOUNT}: ${e.amount}`);
+    }
     sum += e.amount;
   }
   if (sum !== 0) throw new LedgerError(`entries must sum to 0, got ${sum}`);
@@ -44,15 +48,27 @@ function lock(file) {
     let alive = true;
     try { process.kill(pid, 0); } catch (e) { alive = e.code === 'EPERM'; }
     if (alive) throw new LedgerError(`ledger is open in process ${pid}`);
-    fs.writeFileSync(lockFile, String(process.pid)); // previous owner crashed
+    // Previous owner crashed. Remove and re-create exclusively, so if two processes
+    // race for the stale lock only one wins.
+    fs.rmSync(lockFile, { force: true });
+    try {
+      fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+    } catch (e) {
+      if (e.code === 'EEXIST') throw new LedgerError('ledger is being opened by another process');
+      throw e;
+    }
   }
   return lockFile;
 }
 
 export class Ledger {
-  #fd; #lockFile; #head = GENESIS; #txs = new Map(); #balances = new Map(); #history = new Map();
+  #fd; #lockFile; #head = GENESIS; #txs = new Map(); #balances = new Map(); #history = new Map(); #hashes = new Set();
 
   static open(file) { return new Ledger(file); }
+
+  // True if a chain head saved earlier is still in the chain. False means records were
+  // rewritten or cut off since it was saved: the check plain hashing cannot do alone.
+  contains(head) { return head === GENESIS || this.#hashes.has(head); }
 
   constructor(file) {
     this.#lockFile = lock(file);
@@ -77,9 +93,9 @@ export class Ledger {
       let tx;
       try { tx = nl !== -1 && line[64] === ' ' && sha(this.#head, json) === hash && JSON.parse(json); } catch { tx = null; }
       if (!tx) {
-        // A torn last line is a write that crashed before it was acknowledged: drop it.
-        // Anything bad before the end is corruption or tampering: refuse to guess.
-        if (nl === -1 || nl === data.length - 1) { fs.ftruncateSync(this.#fd, Buffer.byteLength(data.slice(0, offset))); break; }
+        // Each line is written in one call, so only a crash leaves a line without its newline:
+        // drop that unacknowledged write. A complete bad line is corruption or tampering: refuse.
+        if (nl === -1) { fs.ftruncateSync(this.#fd, Buffer.byteLength(data.slice(0, offset))); break; }
         throw new LedgerError(`record ${this.#txs.size + 1} is corrupt or was altered`);
       }
       this.#apply(tx, hash);
@@ -89,6 +105,7 @@ export class Ledger {
 
   #apply(tx, hash) {
     this.#head = hash;
+    this.#hashes.add(hash);
     this.#txs.set(tx.id, JSON.stringify(tx));
     for (const { account, amount } of tx.entries) {
       this.#balances.set(account, (this.#balances.get(account) ?? 0) + amount);
@@ -108,8 +125,16 @@ export class Ledger {
       throw new LedgerError(`id ${tx.id} was already used for a different transaction`);
     }
     const hash = sha(this.#head, json);
-    fs.writeSync(this.#fd, `${hash} ${json}\n`, fs.fstatSync(this.#fd).size);
-    fs.fsyncSync(this.#fd); // on disk before we say yes
+    const size = fs.fstatSync(this.#fd).size;
+    try {
+      const line = Buffer.from(`${hash} ${json}\n`);
+      if (fs.writeSync(this.#fd, line, 0, line.length, size) !== line.length) throw new LedgerError('short write');
+      fs.fsyncSync(this.#fd); // on disk before we say yes
+    } catch (err) {
+      // Undo a partial or unconfirmed write, so the file never holds a line memory does not.
+      fs.ftruncateSync(this.#fd, size);
+      throw err;
+    }
     this.#apply(JSON.parse(json), hash);
     return true;
   }
